@@ -13,6 +13,11 @@ import sys
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from settings import BOT_FOOTER, MAX_ROLES_DISPLAY, MAX_ROLES_LENGTH, ROLES_TRUNCATE_SUFFIX, UNICODE_EMOJIS, TEXTS, truncate_text, CUSTOM_EMOJIS
 
+# --- Rythme des commandes publiques, par membre (utilisations, secondes) ---
+# Un spam de `+profil <ID>` fait un appel API à chaque utilisation et peut ralentir tout le reste.
+PUBLIC_COOLDOWN = (5, 10)    # ping, info
+PROFIL_COOLDOWN = (3, 15)    # profil (recherche par ID = appel API)
+
 # --- FONCTIONS UTILITAIRES ---
 
 async def get_member(guild: discord.Guild, user_id: int) -> Optional[discord.Member]:
@@ -68,6 +73,20 @@ async def send_auto_delete(ctx, content=None, **kwargs):
     if kwargs.get('ephemeral') and ctx.interaction is None:
         await message.delete(delay=15)
     return message
+
+
+def modal_allowed(cog, interaction: discord.Interaction, command_name: str, authorized_user_id: int) -> bool:
+    """Un formulaire ne peut être soumis que par son demandeur, qui doit avoir ENCORE la permission.
+
+    Le rôle staff a pu être retiré entre l'ouverture du formulaire et sa soumission :
+    vérifier l'identité seule ne suffit pas. Fail-closed : hors serveur, membre
+    introuvable ou cog Moderation absent → refus.
+    """
+    if interaction.user.id != authorized_user_id or interaction.guild is None:
+        return False
+    mod_cog = cog.bot.get_cog('Moderation')
+    member = interaction.user if isinstance(interaction.user, discord.Member) else interaction.guild.get_member(interaction.user.id)
+    return bool(mod_cog) and mod_cog.member_has_permission(interaction.guild, member, command_name)
 
 
 # --- CONVERSION SHORTCODES EMOJI ---
@@ -164,8 +183,9 @@ class EmbedModal(discord.ui.Modal, title=TEXTS["embed_form_title"]):
         self.authorized_user_id = authorized_user_id
 
     async def on_submit(self, interaction: discord.Interaction):
-        # Re-vérification de la permission (seul l'auteur de la commande peut soumettre)
-        if interaction.user.id != self.authorized_user_id:
+        # Re-vérification à la soumission : identité ET permission (le rôle staff a pu
+        # être retiré depuis l'ouverture du formulaire)
+        if not modal_allowed(self.cog, interaction, "embed", self.authorized_user_id):
             await interaction.response.send_message(TEXTS["permission_denied"], ephemeral=True)
             return
 
@@ -191,7 +211,7 @@ class EmbedModal(discord.ui.Modal, title=TEXTS["embed_form_title"]):
             return
 
         # Construction de l'embed — identité du bot par défaut (author + footer copyright)
-        from cogs.logs import get_timestamp
+        from cogs.logs.helpers import get_timestamp
         bot_user = self.cog.bot.user
         guild = interaction.guild
         embed = discord.Embed(color=color, description=process_emoji_text(str(self.desc_input).strip(), guild))
@@ -211,13 +231,14 @@ class EmbedModal(discord.ui.Modal, title=TEXTS["embed_form_title"]):
         # Publication dans le channel de la commande
         await interaction.response.defer(ephemeral=True)
         try:
-            await interaction.channel.send(embed=embed)
+            published = await interaction.channel.send(embed=embed)
         except (discord.Forbidden, discord.HTTPException):
             await interaction.followup.send(TEXTS["embed_send_error"], ephemeral=True)
             return
         await interaction.followup.send(TEXTS["embed_sent_ok"], ephemeral=True)
 
-        # Log #L105 dans le channel action
+        # Log #L105 dans le channel action. L'embed paraît sous l'identité du bot : la
+        # trace dit donc QUOI a été publié, pas seulement par qui.
         logs_cog = self.cog.bot.get_cog('Logs')
         if not logs_cog:
             return
@@ -231,6 +252,13 @@ class EmbedModal(discord.ui.Modal, title=TEXTS["embed_form_title"]):
             )
             log_embed.set_author(name=interaction.user.display_name, icon_url=interaction.user.display_avatar.url)
             log_embed.description = TEXTS["embed_log_desc"]
+            if embed.title:
+                log_embed.add_field(name=TEXTS["embed_log_title_field"], value=truncate_text(embed.title, 250), inline=False)
+            if embed.description:
+                log_embed.add_field(name=TEXTS["embed_log_desc_field"], value=truncate_text(embed.description, 1000), inline=False)
+            if image_url:
+                log_embed.add_field(name=TEXTS["embed_log_image_field"], value=truncate_text(image_url, 300), inline=False)
+            log_embed.add_field(name=TEXTS["embed_log_message_field"], value=published.jump_url, inline=False)
             log_embed.add_field(name=TEXTS["member_by"], value=interaction.user.mention, inline=False)
             log_embed.set_footer(text=logs_cog._footer("embed_create", interaction.user.id))
             await log_channel.send(embed=log_embed)
@@ -278,6 +306,7 @@ class Base(commands.Cog):
     # --- COMMANDES SLASH ---
 
     @commands.hybrid_command(name="ping", description="Vérifie la latence du bot (Check bot latency)")
+    @commands.cooldown(PUBLIC_COOLDOWN[0], PUBLIC_COOLDOWN[1], commands.BucketType.user)
     async def ping_slash(self, ctx: commands.Context):
         """Affiche la latence du bot."""
         latency = round(self.bot.latency * 1000)
@@ -285,6 +314,7 @@ class Base(commands.Cog):
 
     @commands.hybrid_command(name="profil", description="Affiche un profil détaillé (Display a detailed profile - Compatible ID)")
     @app_commands.describe(user="Utilisateur (Optionnel/Optional)", user_id="ID de l'utilisateur (si pas sur le serveur)")
+    @commands.cooldown(PROFIL_COOLDOWN[0], PROFIL_COOLDOWN[1], commands.BucketType.user)
     async def profil_slash(self, ctx: commands.Context, user: discord.User = None, user_id: str = None):
         """Affiche le profil détaillé d'un utilisateur."""
         await ctx.defer()
@@ -320,6 +350,7 @@ class Base(commands.Cog):
             await send_auto_delete(ctx,TEXTS["profile_error"], ephemeral=True)
 
     @commands.hybrid_command(name="info", description="Affiche la liste des commandes (Show command list)")
+    @commands.cooldown(PUBLIC_COOLDOWN[0], PUBLIC_COOLDOWN[1], commands.BucketType.user)
     async def info_slash(self, ctx: commands.Context):
         """Affiche la liste de toutes les commandes du bot, réparties par catégorie."""
         commands_list = (
@@ -362,7 +393,7 @@ class Base(commands.Cog):
 
     def _footer(self, log_type: str, entity_id) -> str:
         """Génère le footer standardisé avec logID (même format que le cog Logs)."""
-        from cogs.logs import get_timestamp, _log_id_for
+        from cogs.logs.helpers import get_timestamp, _log_id_for
         return f"{_log_id_for(log_type)} • ID: {entity_id} • {get_timestamp()}"
 
     def _create_profile_embed(self, guild: discord.Guild, user: discord.User, member: Optional[discord.Member], color: discord.Color, roles_str: str) -> discord.Embed:

@@ -16,6 +16,7 @@ Bot Discord du serveur **K4ZOKU** — modération, logs avancés, giveaways et r
 | 📋 **Logs** | Journalisation ultra-complète du serveur en embeds enrichis |
 | 🎁 **Giveaways** | Création, gestion et reroll de cadeaux avec boutons |
 | ⏰ **Rappels** | Rappels automatiques personnalisés avec suivi persistant |
+| 🎭 **Rôles à réaction** | Un émoji sur un message donne ou retire un rôle |
 | 🚀 **Disboard** | Rappel automatique 2h après chaque bump réussi (`/bump`) |
 
 ### 📋 Logs couverts
@@ -74,6 +75,15 @@ Préfixe : `+` (les commandes existent aussi en slash commands `/`)
 
 > 💡 **Disboard** : quand le bot Disboard confirme un `/bump` réussi, un rappel de rebump est automatiquement programmé **2h plus tard** dans le même salon. Les bumps refusés (cooldown) ne déclenchent rien. Configurable dans `settings.py` (`BUMP_REMINDER_*`, `BUMP_REMINDER_ROLE_ID` pour mentionner un rôle).
 
+### Rôles à réaction (`cogs/reactionrole.py`)
+| Commande | Description |
+|---|---|
+| `+reactionrole add <messageID> <emoji rôleID>…` | Lie des émojis d'un message à des rôles *(Admin/Modo)* |
+| `+reactionrole remove <messageID> <emoji rôleID>…` | Retire des liaisons d'un message |
+| `+reactionrole removeall <messageID>` | Retire toutes les liaisons d'un message |
+
+> 🛡️ Un rôle qui possède une permission sensible (Administrateur, Kick/Ban, Gérer les rôles…) est **refusé** : il ne peut pas être donné par réaction. Chaque tentative est journalisée.
+
 ## ⚙️ Installation
 
 ### Prérequis
@@ -129,15 +139,37 @@ KAZOKU-BOT/
 ├── requirements.txt     # Dépendances Python
 ├── cogs/
 │   ├── base.py          # Commandes générales
+│   ├── storage.py       # Lecture des fichiers de données (un fichier illisible est mis de côté, jamais écrasé)
 │   ├── moderation.py    # Sanctions + historique
-│   ├── logs.py          # Journalisation complète
-│   ├── logs_helpers.py  # Helpers purs du cog logs
+│   ├── logs/            # Journalisation (un cog, un fichier par domaine)
+│   │   ├── __init__.py  #   composition du cog Logs
+│   │   ├── core.py      #   état partagé, audit log, API des autres cogs
+│   │   ├── helpers.py   #   fonctions et mappings purs
+│   │   └── …            #   members, messages, voice, channels, roles, server…
 │   ├── giveaway.py      # Système de giveaways
 │   ├── reminder.py      # Rappels automatiques
 │   └── reactionrole.py  # Rôles à réaction
-├── tests/               # Tests pytest (dev local)
+├── ops/                 # Sauvegarde des données (script + timer systemd)
+├── tests/               # Tests pytest (en local et dans la CI)
 └── data/                # Données runtime (auto-généré, ignoré)
 ```
+
+## 🧪 Développement
+
+```bash
+python -m venv .venv
+.venv/Scripts/pip install -r requirements.txt -r requirements-dev.txt
+.venv/Scripts/python -m pytest        # aucun réseau, aucune connexion Discord
+.venv/Scripts/python -m ruff check .
+```
+
+Une CI exécute ce lint et ces tests sous Python 3.14 à chaque push sur `Dev` et avant chaque mise en production : un merge sur `main` ne déploie que s'ils passent, et le déploiement revient au commit précédent si le bot ne redémarre pas.
+
+Les tests couvrent les parseurs, la matrice des permissions, le cog de journalisation (ses invariants — listeners déclarés, garde du serveur, pas d'appel à l'audit log interne de discord.py — et l'exécution réelle de ses listeners avec des objets Discord factices), les rôles à réaction (refus des rôles à permissions sensibles et trace de chaque tentative), le stockage des données (fichier illisible préservé), la modération (commandes refusées, confirmations de suppression, rôles staff) et le point d'entrée.
+
+## 💾 Sauvegarde des données
+
+Les fichiers de `data/` (sanctions, rappels, giveaways…) n'existent qu'en un seul exemplaire, sur le serveur. `ops/backup_data.sh` les archive avec une somme de contrôle, sans le jeton du bot ; `ops/k4zkbot-backup.timer` le lance chaque nuit. L'installation, la restauration et la copie hors du serveur sont décrites dans `CLAUDE.md`.
 
 ## 📜 Licence
 

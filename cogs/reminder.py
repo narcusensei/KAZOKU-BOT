@@ -12,9 +12,10 @@ from settings import (
     DISBOARD_BOT_ID, BUMP_REMINDER_ENABLED, BUMP_REMINDER_DELAY_SECONDS,
     BUMP_REMINDER_ROLE_ID, BUMP_SUCCESS_PHRASES, BUMP_REMINDERS_FILE
 )
-from cogs.base import send_auto_delete
+from cogs.base import modal_allowed, send_auto_delete
 from cogs.giveaway import parse_duration
-from cogs.logs import _log_id_for, get_timestamp
+from cogs.logs.helpers import _log_id_for, get_timestamp
+from cogs.storage import load_json
 
 # --- CONSTANTES ---
 MIN_INTERVAL = timedelta(minutes=5)   # intervalle minimum entre 2 rappels
@@ -26,16 +27,14 @@ _reminders_lock = asyncio.Lock()
 
 
 def load_reminders() -> dict:
-    """Charge les rappels depuis le JSON (état vide si corrompu)."""
-    if os.path.exists(REMINDERS_FILE):
-        try:
-            with open(REMINDERS_FILE, 'r', encoding='utf-8') as f:
-                data = json.load(f)
-            if isinstance(data, dict) and isinstance(data.get("reminders"), dict):
-                return data
-        except (IOError, json.JSONDecodeError):
-            pass
-    return {"next_id": 1, "reminders": {}}
+    """Charge les rappels depuis le JSON.
+
+    Fichier absent → état vide ; fichier illisible → mis de côté, jamais écrasé (cf. cogs/storage.py).
+    """
+    return load_json(
+        REMINDERS_FILE, lambda: {"next_id": 1, "reminders": {}}, label="reminders.json",
+        valid=lambda d: isinstance(d, dict) and isinstance(d.get("reminders"), dict),
+    )
 
 
 def save_reminders(data: dict) -> None:
@@ -53,16 +52,11 @@ _bump_lock = asyncio.Lock()
 
 
 def load_bump_reminders() -> dict:
-    """Charge les rappels de bump : {guild_id: trigger_iso} (état vide si corrompu)."""
-    if os.path.exists(BUMP_REMINDERS_FILE):
-        try:
-            with open(BUMP_REMINDERS_FILE, 'r', encoding='utf-8') as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                return data
-        except (IOError, json.JSONDecodeError):
-            pass
-    return {}
+    """Charge les rappels de bump : {guild_id: trigger_iso}.
+
+    Fichier absent → vide ; fichier illisible → mis de côté, jamais écrasé (cf. cogs/storage.py).
+    """
+    return load_json(BUMP_REMINDERS_FILE, dict, label="bump_reminders.json", valid=lambda d: isinstance(d, dict))
 
 
 def save_bump_reminders(data: dict) -> None:
@@ -127,8 +121,9 @@ class ReminderModal(discord.ui.Modal, title=TEXTS["reminder_form_title"]):
         self.authorized_user_id = authorized_user_id
 
     async def on_submit(self, interaction: discord.Interaction):
-        # Re-vérification de la permission
-        if interaction.user.id != self.authorized_user_id:
+        # Re-vérification à la soumission : identité ET permission (le rôle staff a pu
+        # être retiré depuis l'ouverture du formulaire)
+        if not modal_allowed(self.cog, interaction, "reminder", self.authorized_user_id):
             await interaction.response.send_message(TEXTS["permission_denied"], ephemeral=True)
             return
 
@@ -151,6 +146,11 @@ class ReminderModal(discord.ui.Modal, title=TEXTS["reminder_form_title"]):
         role = guild.get_role(role_id) if guild else None
         if not role:
             await interaction.response.send_message(TEXTS["reminder_role_invalid"], ephemeral=True)
+            return
+        # @everyone : le bot le mentionnerait à chaque intervalle, alors que personne
+        # d'autre que le bot ne peut le faire sans la permission correspondante
+        if role.is_default():
+            await interaction.response.send_message(TEXTS["reminder_role_everyone"], ephemeral=True)
             return
 
         name = str(self.name_input).strip()[:100].upper()
@@ -247,9 +247,45 @@ class ReminderListView(discord.ui.View):
             await interaction.response.send_message(TEXTS["permission_denied"], ephemeral=True)
             return
 
-        await interaction.response.defer()
-        await self.cog.delete_all_reminders(interaction.user)
-        await interaction.followup.send(TEXTS["reminder_all_deleted_ok"])
+        # Demande confirmation : tous les rappels ne s'effacent pas en un clic
+        count = len(load_reminders()["reminders"])
+        if not count:
+            await interaction.response.send_message(TEXTS["reminder_list_empty"], ephemeral=True)
+            return
+        embed = discord.Embed(
+            description=TEXTS["reminder_delete_all_confirm"].format(count=count),
+            color=discord.Color(int("FF0000", 16)),
+        )
+        await interaction.response.edit_message(embed=embed, view=ReminderConfirmDeleteAllView(self.cog, self.user_id))
+
+
+class ReminderConfirmDeleteAllView(discord.ui.View):
+    """Confirmation avant de supprimer tous les rappels (réservée à l'auteur de la liste)."""
+
+    def __init__(self, cog, user_id: int):
+        super().__init__(timeout=60)
+        self.cog = cog
+        self.user_id = user_id
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.user_id:
+            await interaction.response.send_message(TEXTS["permission_denied"], ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label=TEXTS["reminder_delete_all_yes"], style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
+        count = await self.cog.delete_all_reminders(interaction.user)
+        self.stop()
+        await interaction.response.edit_message(
+            content=TEXTS["reminder_deleted_count"].format(count=count), embed=None, view=None)
+
+    @discord.ui.button(label=TEXTS["reminder_delete_all_cancel"], style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.edit_message(
+            embed=self.cog._build_reminder_list_embed(interaction.user),
+            view=self.cog._build_reminder_list_view(interaction.user))
 
 
 # --- COG RAPPEL ---

@@ -16,9 +16,10 @@ from settings import (
     PERMISSIONS, SANCTION_COLORS, SANCTION_TYPES,
     MAX_CLEAR_AMOUNT, MIN_CLEAR_AMOUNT, MAX_SANCTIONS_DISPLAY, MAX_SANCTIONS_SELECT,
     WARNINGS_FILE, DATA_DIR, UNICODE_EMOJIS, TEXTS, SANCTIONLIST_COLOR, truncate_text,
-    CUSTOM_EMOJIS, SANCTION_CUSTOM_EMOJIS
+    CUSTOM_EMOJIS, SANCTION_CUSTOM_EMOJIS, MAX_REASON_LENGTH, GUILD_ID
 )
 from cogs.base import send_auto_delete
+from cogs.storage import load_json
 
 # --- FONCTIONS UTILITAIRES ---
 
@@ -63,6 +64,15 @@ async def add_sanction_data_async(user_id: int, sanction_type: str, reason: str,
 
 # --- VUES ---
 
+def sanction_key(index: int, sanction: dict) -> str:
+    """Valeur d'option qui identifie une sanction par son contenu, pas par sa seule position.
+
+    Le registre peut bouger entre l'affichage de la liste et le clic (autre modérateur) :
+    la position désignerait alors une autre sanction, et c'est la mauvaise qui partirait.
+    """
+    return f"{index}|{sanction.get('date', '')}|{sanction.get('type', '')}"
+
+
 class SanctionViewBase(discord.ui.View):
     """Base des vues de gestion des sanctions.
 
@@ -97,25 +107,28 @@ class SpecificSanctionView(SanctionViewBase):
         options=[]
     )
     async def select_callback(self, interaction: discord.Interaction, select: discord.ui.Select):
-        selected_idx = int(select.values[0])
+        selected = select.values[0]
+        selected_idx = int(selected.split("|", 1)[0])
         uid = self.user_id
 
         async with _warnings_lock:
             try:
                 data = load_warnings_data()
-            except (IOError, json.JSONDecodeError):
+            except OSError:
                 await interaction.response.send_message(TEXTS["data_read_error"], ephemeral=True)
                 return
 
-            if uid in data and len(data[uid]) > selected_idx:
-                removed = data[uid].pop(selected_idx)
+            entry = data.get(uid, [])
+            # La sanction visée doit toujours être celle affichée dans la liste
+            if selected_idx < len(entry) and sanction_key(selected_idx, entry[selected_idx]) == selected:
+                removed = entry.pop(selected_idx)
                 try:
                     save_warnings_data(data)
                 except (IOError, json.JSONDecodeError):
                     await interaction.response.send_message(TEXTS["data_save_error"], ephemeral=True)
                     return
             else:
-                await interaction.response.send_message(f'{UNICODE_EMOJIS["cross"]} {TEXTS["sanction_not_found"]}', ephemeral=True)
+                await interaction.response.send_message(TEXTS["sanction_list_changed"], ephemeral=True)
                 return
 
         await interaction.response.send_message(f'{UNICODE_EMOJIS["check"]} {TEXTS["sanction_deleted"].format(type=removed["type"])}', ephemeral=True)
@@ -138,7 +151,7 @@ class MainSanctionView(SanctionViewBase):
     async def specific_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         try:
             data = load_warnings_data()
-        except (IOError, json.JSONDecodeError):
+        except OSError:
             await interaction.response.send_message(TEXTS["data_read_error"], ephemeral=True)
             return
 
@@ -163,7 +176,7 @@ class MainSanctionView(SanctionViewBase):
 
             options.append(discord.SelectOption(
                 label=f"{s_type} ({date_short})",
-                value=str(real_idx),
+                value=sanction_key(real_idx, sanction),
                 description=reason_short
             ))
 
@@ -174,12 +187,40 @@ class MainSanctionView(SanctionViewBase):
 
     @discord.ui.button(label=TEXTS["select_delete_all"], style=discord.ButtonStyle.danger)
     async def delete_all_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        """Demande confirmation : tout l'historique d'un membre ne s'efface pas en un clic."""
+        try:
+            data = load_warnings_data()
+        except OSError:
+            await interaction.response.send_message(TEXTS["data_read_error"], ephemeral=True)
+            return
+
+        count = len(data.get(self.user_id, []))
+        if not count:
+            await interaction.response.send_message(TEXTS["nothing_to_delete"], ephemeral=True)
+            return
+
+        embed = discord.Embed(
+            description=TEXTS["select_delete_all_confirm"].format(user=f"<@{self.user_id}>", count=count),
+            color=SANCTIONLIST_COLOR,
+        )
+        await interaction.response.edit_message(embed=embed, view=ConfirmDeleteAllView(self.user_id))
+
+
+class ConfirmDeleteAllView(SanctionViewBase):
+    """Confirmation avant d'effacer tout l'historique des sanctions d'un membre."""
+
+    def __init__(self, user_id: str):
+        super().__init__(timeout=60)
+        self.user_id = user_id
+
+    @discord.ui.button(label=TEXTS["select_delete_all_yes"], style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
         uid = self.user_id
 
         async with _warnings_lock:
             try:
                 data = load_warnings_data()
-            except (IOError, json.JSONDecodeError):
+            except OSError:
                 await interaction.response.send_message(TEXTS["data_read_error"], ephemeral=True)
                 return
 
@@ -203,19 +244,22 @@ class MainSanctionView(SanctionViewBase):
         if mod_cog:
             asyncio.create_task(mod_cog._log_sanction_deleted(interaction, uid, count=deleted_count))
 
+    @discord.ui.button(label=TEXTS["select_delete_all_cancel"], style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.edit_message(content=TEXTS["select_delete_all_cancelled"], embed=None, view=None)
+
 
 # --- FONCTIONS DE GESTION DES DONNÉES ---
 
 def load_warnings_data() -> Dict[str, Any]:
-    """Charge les données des avertissements depuis le fichier JSON."""
-    if os.path.exists(WARNINGS_FILE):
-        try:
-            with open(WARNINGS_FILE, 'r', encoding='utf-8') as f:
-                return json.load(f)
-        except (IOError, json.JSONDecodeError) as e:
-            print(f"Erreur chargement warnings: {e}")
-            return {}
-    return {}
+    """Charge les données des avertissements depuis le fichier JSON.
+
+    Fichier illisible : mis de côté, jamais écrasé (cf. cogs/storage.py).
+    Une OSError ne remonte que si cette mise de côté échoue — l'appelant ne doit
+    alors rien écrire.
+    """
+    return load_json(WARNINGS_FILE, dict, label="warnings.json", valid=lambda d: isinstance(d, dict))
 
 
 def save_warnings_data(data: Dict[str, Any]) -> None:
@@ -239,7 +283,9 @@ def add_sanction_data(user_id: int, sanction_type: str, reason: str, moderator: 
 
     data[uid].append({
         "type": sanction_type,
-        "reason": reason,
+        # Tronquée à l'enregistrement : une raison trop longue rendait tout l'historique
+        # du membre impossible à afficher (Discord refuse un champ d'embed > 1024)
+        "reason": truncate_text(reason or "", MAX_REASON_LENGTH),
         "duration": duration,
         "date": get_current_timestamp(),
         "moderator": moderator
@@ -271,6 +317,7 @@ class Moderation(commands.Cog):
         self.bot = bot
         self._restore_tasks = {}  # user_id -> tâche de restauration (anti-GC + annulation)
         self._restore_initialized = False  # Garde anti-duplication au on_ready
+        self._denied_logged = {}  # (membre, commande) -> instant de la dernière trace de refus
 
     def cog_unload(self):
         """Annule toutes les tâches de restauration en attente."""
@@ -306,17 +353,73 @@ class Moderation(commands.Cog):
         return any(role.id in allowed_roles for role in member.roles)
 
     async def check_permission(self, ctx: commands.Context, command_name: str) -> bool:
-        """Vérifie si l'auteur de la commande a la permission (résout le membre si hors cache)."""
+        """Vérifie si l'auteur de la commande a la permission (résout le membre si hors cache).
+
+        Tout refus laisse une trace (#L110) : qui a tenté, quelle commande, pourquoi.
+        """
         if ctx.guild is None:
+            await self._log_denied(ctx, command_name, TEXTS["command_denied_outside"])
             return False
         if ctx.author.id == ctx.guild.owner_id:
             return True
 
         author_member = await self.get_member(ctx.guild, ctx.author.id)
-        return self.member_has_permission(ctx.guild, author_member, command_name)
+        if self.member_has_permission(ctx.guild, author_member, command_name):
+            return True
+        await self._log_denied(ctx, command_name, TEXTS["command_denied_no_permission"])
+        return False
+
+    _DENIED_LOG_WINDOW = timedelta(minutes=10)  # une trace par (membre, commande) sur cette durée
+    _DENIED_LOG_MAX = 5000                      # borne du cache anti-spam
+
+    async def _log_denied(self, ctx: commands.Context, command_name: str, reason: str, target=None) -> None:
+        """Trace une commande refusée (#L110) dans le channel command : qui, laquelle, pourquoi.
+
+        Anti-spam : au plus une trace par (membre, commande) sur _DENIED_LOG_WINDOW.
+        """
+        now = datetime.now(timezone.utc)
+        key = (ctx.author.id, command_name)
+        last = self._denied_logged.get(key)
+        if last is not None and now - last < self._DENIED_LOG_WINDOW:
+            return
+        if len(self._denied_logged) >= self._DENIED_LOG_MAX:
+            cutoff = now - self._DENIED_LOG_WINDOW  # ne garde que les entrées encore dans la fenêtre
+            self._denied_logged = {k: t for k, t in self._denied_logged.items() if t > cutoff}
+        self._denied_logged[key] = now
+
+        logs_cog = self.bot.get_cog('Logs')
+        if not logs_cog:
+            return
+        log_channel = logs_cog._get_log_channel("command")
+        if not log_channel:
+            return
+        try:
+            embed = discord.Embed(color=discord.Color(int("FF0000", 16)))  # Rouge
+            embed.set_author(name=ctx.author.display_name, icon_url=ctx.author.display_avatar.url)
+            embed.title = f'{CUSTOM_EMOJIS["deny"]} **{TEXTS["command_denied_title"]}**'
+            embed.description = TEXTS["command_denied_desc"]
+            prefix = "+" if ctx.interaction is None else "/"
+            embed.add_field(name=TEXTS["command_denied_command_field"], value=f"`{prefix}{command_name}`", inline=True)
+            embed.add_field(name=TEXTS["command_denied_reason_field"], value=reason, inline=True)
+            if target is not None:
+                embed.add_field(name=TEXTS["command_denied_target_field"], value=f"<@{target.id}>", inline=True)
+            where = getattr(ctx.channel, "mention", None) or TEXTS["command_denied_outside"]
+            embed.add_field(name=TEXTS["command_denied_channel_field"], value=where, inline=True)
+            embed.add_field(name=TEXTS["member_by"], value=ctx.author.mention, inline=False)
+            embed.set_footer(text=logs_cog._footer("command_denied", ctx.author.id))
+            await log_channel.send(embed=embed)
+        except (discord.Forbidden, discord.HTTPException):
+            pass
 
     async def check_sanction_possible(self, ctx: commands.Context, target: discord.abc.User, command_name: str) -> Tuple[bool, Optional[str]]:
         """Vérifie si une sanction est possible (permissions + hiérarchie)."""
+        # Hors serveur (MP) : aucune hiérarchie à comparer → refus propre.
+        # Le check global de main.py laisse passer les DM : c'est ici, et non sur un
+        # AttributeError rattrapé par le handler, que les sanctions s'arrêtent.
+        if ctx.guild is None:
+            await self._log_denied(ctx, command_name, TEXTS["command_denied_outside"])
+            return False, TEXTS["permission_denied"]
+
         is_owner = ctx.author.id == ctx.guild.owner_id
 
         if not is_owner and not await self.check_permission(ctx, command_name):
@@ -330,16 +433,63 @@ class Moderation(commands.Cog):
 
         if target_member:
             if target.id == ctx.guild.owner_id:
+                await self._log_denied(ctx, command_name, TEXTS["command_denied_owner"], target)
                 return False, TEXTS["cannot_sanction_owner"]
             # Check hiérarchie auteur : bypassé pour l'owner du serveur
             if not is_owner and author_member.top_role <= target_member.top_role:
+                await self._log_denied(ctx, command_name, TEXTS["command_denied_hierarchy"], target)
                 return False, TEXTS["cannot_sanction_higher"].format(target=target.display_name)
             # Check hiérarchie du BOT : TOUJOURS appliqué (même l'owner ne peut pas
             # dépasser les limites Discord — le rôle du bot doit être assez haut)
             if ctx.guild.me.top_role <= target_member.top_role:
+                await self._log_denied(ctx, command_name, TEXTS["command_denied_bot_hierarchy"], target)
                 return False, TEXTS["bot_cannot_sanction"].format(target=target.display_name)
 
         return True, None
+
+    async def _log_mod_roles(self, log_type: str, user_id: int, roles: list, *, note: str = "", by=None, guild=None) -> None:
+        """Trace du contournement 2FA dans le channel sanction.
+
+        Retrait des rôles staff avant sanction (#L111), restitution à la fin d'un mute
+        (#L112), ou restitution impossible (#L113, intervention manuelle nécessaire).
+        `by` : modérateur à l'origine de la sanction (None quand le bot agit seul).
+        """
+        styles = {
+            "mod_roles_strip": (CUSTOM_EMOJIS["role_removed"], TEXTS["mod_roles_strip_title"], TEXTS["mod_roles_strip_desc"]),
+            "mod_roles_restore": (CUSTOM_EMOJIS["role_added"], TEXTS["mod_roles_restore_title"], TEXTS["mod_roles_restore_desc"]),
+            "mod_roles_restore_failed": (CUSTOM_EMOJIS["deny"], TEXTS["mod_roles_restore_failed_title"], TEXTS["mod_roles_restore_failed_desc"]),
+        }
+        emoji, title, desc = styles[log_type]
+        logs_cog = self.bot.get_cog('Logs')
+        if not logs_cog:
+            return
+        log_channel = logs_cog._get_log_channel("sanction")
+        if not log_channel:
+            return
+        try:
+            guild = guild or self.bot.get_guild(GUILD_ID)
+            member = await self.get_member(guild, user_id) if guild else None
+            embed = discord.Embed(color=discord.Color(int("FFA500", 16)))  # Orange
+            if member is not None:
+                embed.set_author(name=member.display_name, icon_url=member.display_avatar.url)
+            embed.title = f'{emoji} **{title}**'
+            embed.description = desc
+            embed.add_field(name=TEXTS["sanction_deleted_target_field"], value=f"<@{user_id}>", inline=False)
+            if roles:
+                embed.add_field(name=TEXTS["mod_roles_field"], value=", ".join(f"<@&{r.id}>" for r in roles), inline=False)
+            if note:
+                embed.add_field(name=TEXTS["mod_roles_note_field"], value=note, inline=False)
+            if by is not None:
+                embed.add_field(name=TEXTS["member_by"], value=by.mention, inline=False)
+            embed.set_footer(text=logs_cog._footer_custom(log_type, "Membre", user_id))
+            await log_channel.send(embed=embed)
+        except (discord.Forbidden, discord.HTTPException):
+            pass
+
+    @staticmethod
+    def _restorable_roles(guild, info: dict) -> list:
+        """Rôles d'une restitution qui existent toujours (pour l'afficher)."""
+        return [r for r in (guild.get_role(rid) for rid in info.get("role_ids", [])) if r]
 
     def send_logs(self, ctx: commands.Context, action_type: str, target: discord.abc.User, moderator: discord.abc.User, reason: str, duration_str: str = None, end_time: datetime = None) -> None:
         """Envoie les logs au cog Logs si disponible."""
@@ -353,12 +503,8 @@ class Moderation(commands.Cog):
     ROLE_RESTORE_FILE = os.path.join(DATA_DIR, "role_restore.json")
 
     def _load_role_restore(self) -> dict:
-        """Charge les rôles en attente de restauration."""
-        try:
-            with open(self.ROLE_RESTORE_FILE, 'r', encoding='utf-8') as f:
-                return json.load(f)
-        except (IOError, json.JSONDecodeError):
-            return {}
+        """Charge les rôles en attente de restauration (fichier illisible : mis de côté)."""
+        return load_json(self.ROLE_RESTORE_FILE, dict, label="role_restore.json", valid=lambda d: isinstance(d, dict))
 
     def _save_role_restore(self, data: dict) -> None:
         """Sauvegarde atomique des rôles en attente de restauration."""
@@ -470,6 +616,9 @@ class Moderation(commands.Cog):
                     data.pop(uid, None)
                     self._save_role_restore(data)
                     print(f"🗑️ Restauration #{uid} purgée (24h sans retrouver le membre)")
+                    asyncio.create_task(self._log_mod_roles(
+                        "mod_roles_restore_failed", user_id, self._restorable_roles(guild, info),
+                        note=TEXTS["mod_roles_restore_failed_left"], guild=guild))
                     return
                 data[uid]["miss_count"] = misses
                 future = datetime.now(timezone.utc) + timedelta(hours=1)
@@ -494,6 +643,7 @@ class Moderation(commands.Cog):
                 try:
                     await member.add_roles(*roles, reason="Fin de mute — restauration des rôles de modération")
                     print(f"✅ Rôles de modération restaurés pour {member}")
+                    asyncio.create_task(self._log_mod_roles("mod_roles_restore", user_id, roles, guild=guild))
                 except (discord.Forbidden, discord.HTTPException) as e:
                     # Échec : garder l'entrée et re-programmer un retry (pas de perte silencieuse)
                     retries = info.get("retry_count", 0) + 1
@@ -502,6 +652,9 @@ class Moderation(commands.Cog):
                               f"{retries} tentatives : {e} — intervention manuelle requise")
                         data.pop(uid, None)
                         self._save_role_restore(data)
+                        asyncio.create_task(self._log_mod_roles(
+                            "mod_roles_restore_failed", user_id, roles,
+                            note=TEXTS["mod_roles_restore_failed_retries"], guild=guild))
                         return
                     data[uid]["retry_count"] = retries
                     retry_at = datetime.now(timezone.utc) + timedelta(minutes=5)
@@ -556,15 +709,19 @@ class Moderation(commands.Cog):
             await asyncio.sleep(0.5)  # Laisser Discord propager
 
             # Appliquer la sanction
+            note = TEXTS["mod_roles_strip_note_gone"]
             if action == 'mute':
                 await target_member.edit(timed_out_until=kwargs['mute_end'])
                 # Programmer la restauration à la fin du mute (pas immédiate !)
                 await self._schedule_role_restore(target_member, mod_roles, kwargs['mute_end'])
+                note = TEXTS["mod_roles_strip_note_mute"].format(when=f"<t:{int(kwargs['mute_end'].timestamp())}:F>")
             elif action == 'kick':
                 await target_member.kick(reason=kwargs.get('reason'))
             elif action == 'ban':
                 await ctx.guild.ban(discord.Object(id=target_member.id), reason=kwargs.get('reason'))
 
+            # Trace visible de l'équipe : le retrait et la future restitution ne figuraient qu'en console
+            await self._log_mod_roles("mod_roles_strip", target_member.id, mod_roles, note=note, by=ctx.author, guild=ctx.guild)
             return True
 
         except (discord.Forbidden, discord.HTTPException) as e:
@@ -576,6 +733,9 @@ class Moderation(commands.Cog):
                 # Double échec : les rôles sont perdus — tracer pour intervention manuelle
                 print(f"🚨 CRITIQUE : {target_member} a perdu {len(mod_roles)} rôle(s) de modération "
                       f"(sanction ET restauration en échec) : {restore_err}")
+                await self._log_mod_roles(
+                    "mod_roles_restore_failed", target_member.id, mod_roles, by=ctx.author, guild=ctx.guild,
+                    note=TEXTS["mod_roles_restore_failed_sanction"].format(error=truncate_text(str(restore_err), 300)))
             return False
 
     @commands.Cog.listener()
@@ -978,7 +1138,10 @@ class Moderation(commands.Cog):
                 s_type = sanction.get("type")
                 emoji_key = SANCTION_CUSTOM_EMOJIS.get(s_type)
                 emoji = CUSTOM_EMOJIS[emoji_key] if emoji_key else UNICODE_EMOJIS['package']
-                value = f"**{TEXTS['sanctionlist_reason']}** {sanction['reason']}\n**{TEXTS['sanctionlist_by']}** {sanction['moderator']}"
+                value = (
+                    f"**{TEXTS['sanctionlist_reason']}** {truncate_text(sanction['reason'], MAX_REASON_LENGTH)}\n"
+                    f"**{TEXTS['sanctionlist_by']}** {truncate_text(sanction['moderator'], 100)}"
+                )
                 embed.add_field(name=f"{emoji} {s_type}", value=value, inline=False)
         else:
             embed.description = f"{TEXTS['sanctionlist_empty']} {UNICODE_EMOJIS['party']}"
