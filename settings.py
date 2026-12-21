@@ -433,13 +433,49 @@ TEXTS = {
     "select_delete_specific":           "🗑️ Supprimer une sanction spécifique",
     "select_delete_all":                "⚠️ Supprimer TOUTES les sanctions",
     "sanction_deleted":                 "✅ La sanction **{type}** a été effacée.",
-    "sanction_not_found":               "❌ Erreur : Sanction introuvable.",
     "no_sanctions_to_delete":           "Aucune sanction (Ban/Kick/Mute/Avert) à supprimer.",
     "choose_sanction":                  "Choisis la sanction à effacer ci-dessous :",
     "all_sanctions_deleted":            "✅ Toutes les sanctions ont été supprimées.",
     "nothing_to_delete":                "Il n'y a rien à supprimer.",
     "data_read_error":                  "Erreur de lecture du fichier.",
     "data_save_error":                  "Erreur lors de la sauvegarde.",
+    "sanction_list_changed":            "❌ Le registre a changé depuis l'affichage de la liste : rouvre `/sanctionliste`.",
+    # Suppression totale : confirmation obligatoire (un clic ne suffit plus)
+    "select_delete_all_confirm":        "⚠️ Supprimer **toutes** les sanctions de {user} ({count}) ?\nCette action est irréversible.",
+    "select_delete_all_yes":            "Oui, tout supprimer",
+    "select_delete_all_cancel":         "Annuler",
+    "select_delete_all_cancelled":      "Suppression annulée.",
+
+    # --- Commandes refusées (#L110) : qui a tenté, laquelle, pourquoi ---
+    "command_denied_title":             "COMMANDE REFUSÉE",
+    "command_denied_desc":              "Tentative d'utilisation d'une commande sans y être autorisé",
+    "command_denied_command_field":     "Commande",
+    "command_denied_reason_field":      "Motif du refus",
+    "command_denied_target_field":      "Cible",
+    "command_denied_channel_field":     "Salon",
+    "command_denied_outside":           "Commande utilisée hors du serveur",
+    "command_denied_no_permission":     "Rôle requis absent",
+    "command_denied_owner":             "Cible = propriétaire du serveur",
+    "command_denied_hierarchy":         "Cible de rang supérieur ou égal",
+    "command_denied_bot_hierarchy":     "Rôle du bot trop bas pour la cible",
+
+    # --- Rôles staff et contournement 2FA (#L111 - #L113) ---
+    "mod_roles_field":                  "Rôles staff",
+    "mod_roles_note_field":             "Détail",
+    "mod_roles_strip_title":            "RÔLES STAFF RETIRÉS (CONTOURNEMENT 2FA)",
+    "mod_roles_strip_desc":             "La sanction était refusée tant que la cible gardait ses rôles de modération : ils ont été retirés avant de sanctionner.",
+    "mod_roles_strip_note_mute":        "Restitution automatique à la fin du mute ({when}). Pour qu'un rôle ne soit PAS rendu, il faut le retirer après le mute.",
+    "mod_roles_strip_note_gone":        "Aucune restitution prévue : le membre a été expulsé ou banni.",
+    "mod_roles_restore_title":          "RÔLES STAFF RESTITUÉS",
+    "mod_roles_restore_desc":           "Fin d'un mute posé avec contournement 2FA : les rôles de modération retirés sont rendus.",
+    "mod_roles_restore_failed_title":   "RÔLES STAFF NON RESTITUÉS",
+    "mod_roles_restore_failed_desc":    "La restitution automatique a échoué : intervention manuelle nécessaire.",
+    "mod_roles_restore_failed_left":    "Membre introuvable pendant 24 h : restitution abandonnée.",
+    "mod_roles_restore_failed_retries": "5 échecs de restitution espacés de 5 min.",
+    "mod_roles_restore_failed_sanction": "La sanction a échoué ET les rôles n'ont pas pu être rendus ({error}).",
+
+    # --- Rythme des commandes publiques ---
+    "command_cooldown":                 "⏳ Patiente encore {seconds}s avant de réutiliser cette commande.",
 
     # --- Logs : divers ---
     "command_used_title":               "COMMANDE UTILISÉE",
@@ -780,7 +816,6 @@ TEXTS = {
     "reminder_delete_button":           "🗑️ Supprimer ce rappel",
     "reminder_delete_all_button":       "⚠️ Supprimer TOUS les rappels",
     "reminder_deleted_ok":              "✅ Rappel supprimé !",
-    "reminder_all_deleted_ok":          "✅ Tous les rappels ont été supprimés !",
     "reminder_form_title":              "Créer un Rappel",
     "reminder_form_interval_label":     "Intervalle (ex: 1h, 30min, 2j)",
     "reminder_form_role_label":         "ID du rôle à mentionner",
@@ -788,6 +823,11 @@ TEXTS = {
     "reminder_form_desc_label":         "Description (Optionnel)",
     "reminder_interval_invalid":        "Intervalle invalide. Formats : 30min, 1h, 2jours (min: 5min)",
     "reminder_role_invalid":            "ID de rôle invalide ou rôle introuvable.",
+    "reminder_role_everyone":           "❌ Le rôle @\u200beveryone ne peut pas être mentionné par un rappel.",
+    "reminder_delete_all_confirm":      "⚠️ Supprimer **tous** les rappels ({count}) ? Chacun devra être recréé.",
+    "reminder_delete_all_yes":          "Oui, tout supprimer",
+    "reminder_delete_all_cancel":       "Annuler",
+    "reminder_deleted_count":           "✅ {count} rappel(s) supprimé(s) !",
     "reminder_created_ok":              "✅ Rappel créé !",
     "reminder_create_error":            "❌ Erreur lors de la création du rappel.",
     "bump_reminder_title":              "REBUMP DISPONIBLE",
@@ -810,6 +850,10 @@ TEXTS = {
     "embed_open_form":                  "Clique sur le bouton pour ouvrir le formulaire de création :",
     "embed_log_title":                  "CRÉATION EMBED",
     "embed_log_desc":                   "Création d'un nouvel embed",
+    "embed_log_title_field":            "Titre",
+    "embed_log_desc_field":             "Description",
+    "embed_log_image_field":            "Image",
+    "embed_log_message_field":          "Message publié",
 
     # --- Rôles à réaction ---
     "rr_usage":                         "Utilisation : `/reactionrole add [messageID] [emoji1 rôle1] [emoji2 rôle2]…` — `/reactionrole remove …` — `/reactionrole removeall [messageID]`",
@@ -822,6 +866,10 @@ TEXTS = {
     "rr_err_bad_emoji":                 "❌ Émoji invalide : `{emoji}`. Utilise un émoji Unicode ou un émoji personnalisé (`<:nom:ID>`).",
     "rr_err_role_not_found":            "❌ Rôle introuvable : `{role}`. Donne l'ID du rôle.",
     "rr_err_role_too_high":             "❌ Le rôle {role} est au-dessus du plus haut rôle du bot : impossible de le donner.",
+    "rr_err_role_everyone":             "❌ Le rôle @\u200beveryone est déjà celui de tous les membres : inutile de le lier.",
+    "rr_err_role_managed":              "❌ Le rôle {role} est géré automatiquement (bot ou intégration) : le bot ne peut pas l'attribuer.",
+    "rr_err_role_dangerous":            "❌ Refusé : un rôle donné par réaction ne doit posséder aucune permission sensible.\n{roles}",
+    "rr_err_dangerous_line":            "• {role} — {perms}",
     "rr_err_no_config":                 "❌ Aucun rôle à réaction configuré sur ce message.",
     "rr_err_nothing_removed":           "❌ Aucune paire correspondante trouvée sur ce message.",
     "rr_log_add_title":                 "RÔLES À RÉACTION AJOUTÉS",
@@ -832,6 +880,13 @@ TEXTS = {
     "rr_log_removeall_desc":            "Toutes les liaisons émoji → rôle ont été retirées d'un message",
     "rr_log_message_field":             "Message",
     "rr_log_pairs_field":               "Liaisons",
+    # Refus d'un rôle à permissions sensibles (#L109) : à la liaison, puis à la réaction
+    "rr_log_refused_title":             "RÔLE À RÉACTION REFUSÉ",
+    "rr_log_refused_desc":              "Tentative de liaison refusée : ce rôle possède des permissions sensibles, il ne peut pas être donné par réaction.",
+    "rr_log_blocked_desc":              "Rôle non donné par réaction : il possède des permissions sensibles. Liaison antérieure à retirer (`/reactionrole remove`).",
+    "rr_log_role_field":                "Rôle",
+    "rr_log_sensitive_field":           "Permission(s) sensible(s)",
+    "rr_log_reacted_by":                "Membre qui a réagi",
 
     # --- Logs : rôles serveur ---
     "role_created_title":               "RÔLE CRÉÉ",
@@ -1020,6 +1075,11 @@ DANGEROUS_PERMISSIONS = {
     "view_guild_insights",
     "mention_everyone",
     "view_creator_monetization_analytics",
+    # Modération vocale et pseudos : sensibles pour un rôle donné par réaction
+    "manage_nicknames",
+    "mute_members",
+    "deafen_members",
+    "move_members",
 }
 
 
@@ -1237,10 +1297,17 @@ LOG_TYPE_IDS = {
     # --- Embeds personnalisés (#L105) ---
     "embed_create":          105,
 
-    # --- Rôles à réaction (#L106 - #L108) ---
+    # --- Rôles à réaction (#L106 - #L109) ---
     "reaction_role_add":        106,
     "reaction_role_remove":     107,
     "reaction_role_removeall":  108,
+    "reaction_role_refused":    109,   # rôle à permissions sensibles : liaison refusée ou rôle non donné
+
+    # --- Sécurité de la modération (#L110 - #L113) ---
+    "command_denied":            110,   # commande refusée (permission, hiérarchie) : qui a tenté, laquelle
+    "mod_roles_strip":           111,   # contournement 2FA : rôles staff retirés avant de sanctionner
+    "mod_roles_restore":         112,   # fin d'un mute : rôles staff rendus
+    "mod_roles_restore_failed":  113,   # restitution impossible : intervention manuelle
 
     # --- Invitations (#L56 - #L57) ---
     "invite_create":          56,
@@ -1284,10 +1351,11 @@ MAX_CLEAR_AMOUNT = 100
 MIN_CLEAR_AMOUNT = 1
 MAX_SANCTIONS_DISPLAY = 10
 MAX_SANCTIONS_SELECT = 24
+MAX_REASON_LENGTH = 400       # raison de sanction stockée et affichée : 10 sanctions tiennent dans un embed (limite Discord 6000)
 
 # Logs
 # Timeout dur de l'appel REST audit-logs (session dédiée réutilisée dans
-# cogs/logs.py) : si Discord/réseau bloque, on rend la main et on logge sans
+# cogs/logs/core.py) : si Discord/réseau bloque, on rend la main et on logge sans
 # info modérateur plutôt que de bloquer indéfiniment. 10s = éprouvé en prod.
 AUDIT_LOG_CALL_TIMEOUT = 10
 AUDIT_LOG_LIMIT = 100

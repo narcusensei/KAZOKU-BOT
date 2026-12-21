@@ -7,7 +7,7 @@ from typing import List
 from dotenv import load_dotenv
 import discord
 from discord.ext import commands
-from settings import BOT_PREFIX, BOT_ACTIVITY_TYPE, BOT_ACTIVITY_NAME, TOKEN_ENV_VAR, GUILD_ID
+from settings import BOT_PREFIX, BOT_ACTIVITY_TYPE, BOT_ACTIVITY_NAME, TOKEN_ENV_VAR, GUILD_ID, TEXTS
 
 # --- ROBUSTESSE HTTP (crucial sur le VPS) ---
 # discord.py réutilise les connexions TCP de son pool (keep-alive). Quand Discord
@@ -61,6 +61,38 @@ def configure_intents() -> discord.Intents:
     return intents
 
 
+async def on_command_error(ctx, error) -> None:
+    """Handler d'erreurs global (commandes préfixe et hybrides slash) : informe l'utilisateur au lieu d'un silence total."""
+    if isinstance(error, commands.CommandNotFound):
+        return  # Ignorer les commandes inconnues (évite le spam)
+
+    message = None
+    if isinstance(error, commands.CheckFailure):
+        # Refus d'un check global (guilde non autorisée) ou de permission
+        message = "❌ Commande indisponible ici (serveur non autorisé ou permission manquante)."
+    elif isinstance(error, commands.MissingRequiredArgument):
+        message = f"❌ Argument manquant : `{error.param.name}`"
+    elif isinstance(error, commands.BadArgument):
+        message = "❌ Argument invalide. Vérifie le format (mention, nombre...)."
+    elif isinstance(error, commands.CommandOnCooldown):
+        # Rythme trop soutenu d'une commande publique : dire quand réessayer
+        message = TEXTS["command_cooldown"].format(seconds=int(error.retry_after) + 1)
+    elif isinstance(error, commands.CommandInvokeError):
+        print(f"❌ Erreur commande '{ctx.command.name}' : {error.original}")
+        message = "❌ Une erreur est survenue lors de l'exécution de la commande."
+    else:
+        print(f"❌ Erreur commande : {error}")
+
+    if message:
+        try:
+            sent = await ctx.send(message, ephemeral=True)
+            # Auto-suppression en préfixe (comme les autres réponses éphémères)
+            if ctx.interaction is None:
+                await sent.delete(delay=15)
+        except (discord.Forbidden, discord.HTTPException, AttributeError):
+            pass
+
+
 def create_bot() -> commands.Bot:
     """Crée et configure l'instance du bot."""
     intents = configure_intents()
@@ -81,34 +113,7 @@ def create_bot() -> commands.Bot:
         print('----------------------')
         await setup_bot_activity(bot)
 
-    # Handler d'erreurs global (commandes préfixe) : informe l'utilisateur au lieu d'un silence total
-    @bot.event
-    async def on_command_error(ctx, error):
-        if isinstance(error, commands.CommandNotFound):
-            return  # Ignorer les commandes inconnues (évite le spam)
-
-        message = None
-        if isinstance(error, commands.CheckFailure):
-            # Refus d'un check global (guilde non autorisée) ou de permission
-            message = "❌ Commande indisponible ici (serveur non autorisé ou permission manquante)."
-        elif isinstance(error, commands.MissingRequiredArgument):
-            message = f"❌ Argument manquant : `{error.param.name}`"
-        elif isinstance(error, commands.BadArgument):
-            message = "❌ Argument invalide. Vérifie le format (mention, nombre...)."
-        elif isinstance(error, commands.CommandInvokeError):
-            print(f"❌ Erreur commande '{ctx.command.name}' : {error.original}")
-            message = "❌ Une erreur est survenue lors de l'exécution de la commande."
-        else:
-            print(f"❌ Erreur commande : {error}")
-
-        if message:
-            try:
-                sent = await ctx.send(message, ephemeral=True)
-                # Auto-suppression en préfixe (comme les autres réponses éphémères)
-                if ctx.interaction is None:
-                    await sent.delete(delay=15)
-            except (discord.Forbidden, discord.HTTPException, AttributeError):
-                pass
+    bot.event(on_command_error)
 
     return bot
 
@@ -143,6 +148,16 @@ async def load_cogs(bot: commands.Bot) -> None:
 _INSTANCE_LOCK_FILE = None
 
 
+def open_instance_lock(lock_path: str):
+    """Ouvre le fichier du verrou d'instance sans suivre un lien symbolique.
+
+    /tmp est accessible en écriture à tous : un fichier de verrou ouvert bêtement avec
+    troncature peut être un lien posé par un autre utilisateur local vers un fichier de
+    notre compte, qui serait alors vidé. O_NOFOLLOW refuse le lien, et on ne tronque pas.
+    """
+    return os.fdopen(os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+")
+
+
 def acquire_single_instance_lock() -> None:
     """Empêche deux instances du bot sur la même machine.
 
@@ -158,7 +173,10 @@ def acquire_single_instance_lock() -> None:
     import sys
 
     lock_path = "/tmp/k4zkbot.lock"
-    _INSTANCE_LOCK_FILE = open(lock_path, "w")
+    try:
+        _INSTANCE_LOCK_FILE = open_instance_lock(lock_path)
+    except OSError as e:
+        sys.exit(f"🛑 Impossible de poser le verrou d'instance ({lock_path}) : {e}")
     try:
         fcntl.flock(_INSTANCE_LOCK_FILE, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:

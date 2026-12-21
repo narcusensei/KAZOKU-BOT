@@ -6,18 +6,19 @@
 Lancement (depuis la racine du repo, venv avec requirements-dev) : `pytest`
 """
 
+import asyncio
 from datetime import timedelta
 
 import discord
 
 from settings import (
-    truncate_text, PERMISSIONS, ROLE_ADMIN, ROLE_MODO, ROLE_HELPER,
+    truncate_text, PERMISSIONS, ROLE_ADMIN, ROLE_MODO, ROLE_HELPER, TEXTS,
 )
 from cogs.giveaway import parse_duration
 from cogs.moderation import format_duration
 from cogs.reactionrole import parse_emoji_arg, reaction_key_from_partial
 from cogs.reminder import format_interval
-from cogs.logs_helpers import (
+from cogs.logs.helpers import (
     format_slowmode, format_archive, format_invite_duration,
     _log_id_for, _color_name_fr, create_fake_user,
 )
@@ -120,7 +121,7 @@ def test_truncate_text():
     assert truncate_text("", 5) == ""
 
 
-# --- helpers logs (cogs/logs_helpers.py) ---
+# --- helpers logs (cogs/logs/helpers.py) ---
 
 def test_format_slowmode():
     assert format_slowmode(0) == "Désactivé"
@@ -195,3 +196,24 @@ def test_permissions_matrix():
                 "gend", "gdelete", "greroll", "reminder", "reminderlist",
                 "embed", "reactionrole"):
         assert ROLE_ADMIN in PERMISSIONS[cmd] and ROLE_MODO in PERMISSIONS[cmd], cmd
+
+
+# --- hors serveur (MP) : refus propre, jamais une exception ---
+
+def test_no_command_passes_a_permission_check_in_dm():
+    """En DM, ctx.guild est None : les checks doivent refuser, pas lever d'exception.
+
+    Le check global de main.py laisse passer les DM ; les commandes de modération
+    ne doivent donc leur devoir leur blocage qu'à un refus explicite.
+    """
+    from types import SimpleNamespace
+
+    from cogs.moderation import Moderation
+
+    cog = Moderation(SimpleNamespace(get_cog=lambda name: None))  # un refus laisse une trace : cog Logs absent
+    ctx = SimpleNamespace(guild=None, author=SimpleNamespace(id=1))
+    assert asyncio.run(cog.check_permission(ctx, "clear")) is False
+    for command in ("mute", "ban", "avert", "kick"):
+        allowed, error = asyncio.run(cog.check_sanction_possible(ctx, SimpleNamespace(id=2), command))
+        assert allowed is False, command
+        assert error == TEXTS["permission_denied"], command

@@ -12,12 +12,14 @@ from discord.ext import commands
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from settings import (
-    TEXTS, CUSTOM_EMOJIS, REACTION_ROLES_FILE
+    TEXTS, CUSTOM_EMOJIS, REACTION_ROLES_FILE, DANGEROUS_PERMISSIONS, PERMISSION_LABELS_FR
 )
 from cogs.base import send_auto_delete
+from cogs.storage import load_json
 
 
 RR_COLOR = "B821FF"  # Violet (identité du bot)
+RR_REFUSED_COLOR = "FF0000"  # Rouge (rôle à permissions sensibles refusé)
 
 # --- STOCKAGE (lock + écriture atomique, cf. conventions) ---
 
@@ -25,16 +27,11 @@ _rr_lock = asyncio.Lock()
 
 
 def load_rr() -> dict:
-    """Charge la config des rôles à réaction : {message_id: {guild_id, channel_id, pairs}}."""
-    if os.path.exists(REACTION_ROLES_FILE):
-        try:
-            with open(REACTION_ROLES_FILE, 'r', encoding='utf-8') as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                return data
-        except (json.JSONDecodeError, OSError):
-            pass
-    return {}
+    """Charge la config des rôles à réaction : {message_id: {guild_id, channel_id, pairs}}.
+
+    Fichier absent → vide ; fichier illisible → mis de côté, jamais écrasé (cf. cogs/storage.py).
+    """
+    return load_json(REACTION_ROLES_FILE, dict, label="reaction_roles.json", valid=lambda d: isinstance(d, dict))
 
 
 def save_rr(data: dict) -> None:
@@ -73,12 +70,28 @@ def reaction_key_from_partial(emoji: discord.PartialEmoji) -> str:
     return emoji.name
 
 
+def sensitive_permissions_of(role) -> list:
+    """Permissions sensibles possédées par un rôle, en libellés français triés.
+
+    Sensitive = l'une des permissions de settings.DANGEROUS_PERMISSIONS (la même
+    liste que l'alerte « DANGER » des logs de rôles). Vide si le rôle est sûr.
+    Un rôle qui en possède une ne doit JAMAIS être donné par réaction.
+    """
+    perms = role.permissions
+    return sorted(PERMISSION_LABELS_FR.get(name, name) for name in DANGEROUS_PERMISSIONS if getattr(perms, name, False))
+
+
 class ReactionRole(commands.Cog):
-    """Rôles à réaction : réagir à un émoji donne/retire un rôle."""
+    """Rôles à réaction : réagir à un émoji donne/retire un rôle.
+
+    Un rôle possédant une permission sensible n'est jamais lié ni donné :
+    refus à la commande add comme à la réaction, avec trace (#L109).
+    """
 
     def __init__(self, bot):
         self.bot = bot
         self._rr_cache = None  # cache mémoire de la config (invalidé à chaque écriture)
+        self._sensitive_reported = set()  # rôles sensibles déjà signalés par le listener (1 trace par rôle)
 
     @commands.Cog.listener()
     async def on_ready(self):
@@ -124,27 +137,42 @@ class ReactionRole(commands.Cog):
     def _parse_pairs(self, guild, pairs_str: str):
         """Valide la chaîne "emoji1 rôle1 emoji2 rôle2…".
 
-        Retourne (liaisons, erreur) : liaisons = [(clé, format_réaction, rôle)],
-        erreur = None ou message d'erreur complet.
+        Retourne (liaisons, erreur, refusés) : liaisons = [(clé, format_réaction, rôle)],
+        erreur = None ou message d'erreur complet, refusés = [(rôle, permissions sensibles)]
+        quand un rôle ne peut pas être donné par réaction — l'appelant trace la tentative.
         """
         parts = pairs_str.split()
         if not parts or len(parts) % 2 != 0:
-            return None, TEXTS["rr_err_odd_pairs"]
+            return None, TEXTS["rr_err_odd_pairs"], []
         bindings = []
         for i in range(0, len(parts), 2):
             emoji_raw, role_raw = parts[i], parts[i + 1]
             key, react_fmt = parse_emoji_arg(emoji_raw)
             if key is None:
-                return None, TEXTS["rr_err_bad_emoji"].format(emoji=emoji_raw)
+                return None, TEXTS["rr_err_bad_emoji"].format(emoji=emoji_raw), []
             if not role_raw.isdigit():
-                return None, TEXTS["rr_err_role_not_found"].format(role=role_raw)
+                return None, TEXTS["rr_err_role_not_found"].format(role=role_raw), []
             role = guild.get_role(int(role_raw))
             if role is None:
-                return None, TEXTS["rr_err_role_not_found"].format(role=role_raw)
+                return None, TEXTS["rr_err_role_not_found"].format(role=role_raw), []
+            # @everyone et rôles gérés (bot, intégration) : liaison sans aucun effet,
+            # refusée tout de suite avec un message clair
+            if role.is_default():
+                return None, TEXTS["rr_err_role_everyone"], []
+            if role.is_bot_managed() or role.is_integration():
+                return None, TEXTS["rr_err_role_managed"].format(role=role.mention), []
+            # Permissions sensibles vérifiées AVANT la hiérarchie : toute tentative sur un tel
+            # rôle est refusée et tracée, même s'il est au-dessus du plus haut rôle du bot.
+            sensitive = sensitive_permissions_of(role)
+            if sensitive:
+                err = TEXTS["rr_err_role_dangerous"].format(
+                    roles=TEXTS["rr_err_dangerous_line"].format(role=role.mention, perms=", ".join(sensitive))
+                )
+                return None, err, [(role, sensitive)]
             if role >= guild.me.top_role:
-                return None, TEXTS["rr_err_role_too_high"].format(role=role.mention)
+                return None, TEXTS["rr_err_role_too_high"].format(role=role.mention), []
             bindings.append((key, react_fmt, role))
-        return bindings, None
+        return bindings, None, []
 
     # --- LOGS ---
 
@@ -180,6 +208,33 @@ class ReactionRole(commands.Cog):
         except (discord.Forbidden, discord.HTTPException):
             pass
 
+    async def _log_refused(self, user, role, sensitive, message_link, *, reacted_by=None):
+        """Trace d'un refus de rôle à réaction (#L109) dans le channel action : qui, quel rôle.
+
+        `reacted_by=None` → liaison refusée à la commande add (`user` = l'auteur de la
+        tentative). Sinon → rôle refusé à la réaction de `user` (liaison antérieure).
+        """
+        logs_cog = self.bot.get_cog('Logs')
+        if not logs_cog:
+            return
+        log_channel = logs_cog._get_log_channel("action")
+        if not log_channel:
+            return
+        try:
+            embed = discord.Embed(color=discord.Color(int(RR_REFUSED_COLOR, 16)))
+            embed.set_author(name=user.display_name, icon_url=user.display_avatar.url)
+            embed.title = f'{CUSTOM_EMOJIS["deny"]} **{TEXTS["rr_log_refused_title"]}**'
+            embed.description = TEXTS["rr_log_blocked_desc"] if reacted_by else TEXTS["rr_log_refused_desc"]
+            embed.add_field(name=TEXTS["rr_log_role_field"], value=f'{role.mention}\n`{role.name}` • ID `{role.id}`', inline=False)
+            embed.add_field(name=TEXTS["rr_log_sensitive_field"], value=", ".join(sensitive), inline=False)
+            embed.add_field(name=TEXTS["rr_log_message_field"], value=message_link, inline=False)
+            by_field = TEXTS["rr_log_reacted_by"] if reacted_by else TEXTS["member_by"]
+            embed.add_field(name=by_field, value=user.mention, inline=False)
+            embed.set_footer(text=logs_cog._footer("reaction_role_refused", user.id))
+            await log_channel.send(embed=embed)
+        except (discord.Forbidden, discord.HTTPException):
+            pass
+
     def log_command_use(self, ctx: commands.Context, command_name: str) -> None:
         """Log l'utilisation de la commande (+ ou / selon le mode)."""
         logs_cog = self.bot.get_cog('Logs')
@@ -208,6 +263,14 @@ class ReactionRole(commands.Cog):
             return
         role = guild.get_role(int(role_id))
         if role is None or role in member.roles:
+            return
+        # Rôle lié avant l'interdiction, ou devenu sensible depuis sa liaison : jamais donné.
+        sensitive = sensitive_permissions_of(role)
+        if sensitive:
+            if role.id not in self._sensitive_reported:
+                self._sensitive_reported.add(role.id)
+                link = f"https://discord.com/channels/{guild.id}/{entry.get('channel_id') or payload.channel_id}/{payload.message_id}"
+                await self._log_refused(member, role, sensitive, link, reacted_by=True)
             return
         try:
             await member.add_roles(role, reason="Rôle à réaction")
@@ -271,8 +334,11 @@ class ReactionRole(commands.Cog):
             await send_auto_delete(ctx, TEXTS["rr_err_message_not_found"], ephemeral=True)
             return
 
-        bindings, err = self._parse_pairs(ctx.guild, pairs)
+        bindings, err, refused = self._parse_pairs(ctx.guild, pairs)
         if err:
+            # Rôle à permissions sensibles : rien n'est lié, et la tentative laisse une trace.
+            for role, sensitive in refused:
+                await self._log_refused(ctx.author, role, sensitive, message.jump_url)
             await send_auto_delete(ctx, err, ephemeral=True)
             return
 

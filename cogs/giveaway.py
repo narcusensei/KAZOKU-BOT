@@ -15,7 +15,8 @@ from settings import (
     TEXTS, CUSTOM_EMOJIS,
     GIVEAWAYS_FILE, DATA_DIR, GIVEAWAY_COLOR
 )
-from cogs.base import send_auto_delete
+from cogs.base import modal_allowed, send_auto_delete
+from cogs.storage import load_json
 
 # --- CONSTANTES LOCALES ---
 MAX_PRIZE_LENGTH = 100        # limite du titre (embed title max 256, on borne large)
@@ -54,16 +55,14 @@ _giveaways_lock = asyncio.Lock()
 
 
 def load_giveaways() -> dict:
-    """Charge l'état des giveaways depuis le JSON (retourne un état vide si corrompu)."""
-    if os.path.exists(GIVEAWAYS_FILE):
-        try:
-            with open(GIVEAWAYS_FILE, 'r', encoding='utf-8') as f:
-                data = json.load(f)
-            if isinstance(data, dict) and isinstance(data.get("giveaways"), dict):
-                return data
-        except (IOError, json.JSONDecodeError):
-            pass
-    return {"next_id": 1, "giveaways": {}}
+    """Charge l'état des giveaways depuis le JSON.
+
+    Fichier absent → état vide ; fichier illisible → mis de côté, jamais écrasé (cf. cogs/storage.py).
+    """
+    return load_json(
+        GIVEAWAYS_FILE, lambda: {"next_id": 1, "giveaways": {}}, label="giveaways.json",
+        valid=lambda d: isinstance(d, dict) and isinstance(d.get("giveaways"), dict),
+    )
 
 
 def save_giveaways(data: dict) -> None:
@@ -132,8 +131,9 @@ class GiveawayModal(discord.ui.Modal, title=TEXTS["giveaway_form_title"]):
         self.authorized_user_id = authorized_user_id
 
     async def on_submit(self, interaction: discord.Interaction):
-        # Re-vérification de la permission : seul l'auteur de la commande peut soumettre
-        if interaction.user.id != self.authorized_user_id:
+        # Re-vérification à la soumission : identité ET permission (le rôle staff a pu
+        # être retiré depuis l'ouverture du formulaire)
+        if not modal_allowed(self.cog, interaction, "gcreate", self.authorized_user_id):
             await interaction.response.send_message(TEXTS["permission_denied"], ephemeral=True)
             return
 

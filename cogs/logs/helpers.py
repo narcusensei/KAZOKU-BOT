@@ -3,9 +3,8 @@
 
 """Helpers purs du cog Logs : fonctions et mappings sans état runtime.
 
-Extraits de cogs/logs.py pour alléger le monolithe. cogs/logs.py les réimporte
-(et donc les ré-exporte) : `from cogs.logs import get_timestamp, _log_id_for`
-continue de fonctionner pour les autres cogs.
+Ne dépendent que de settings.py. Le cog Logs et ses mixins les importent
+d'ici : `from cogs.logs.helpers import get_timestamp, _log_id_for`.
 """
 
 from datetime import datetime
