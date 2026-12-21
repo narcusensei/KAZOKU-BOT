@@ -7,7 +7,7 @@
 #
 # Le fichier .env (jeton du bot) est EXCLU : il ne doit jamais figurer dans une sauvegarde.
 #
-# Installation, une seule fois, sur le VPS (cf. CLAUDE.md) :
+# Installation, une seule fois, sur le VPS :
 #   sudo cp /home/ubuntu/KAZOKU-BOT/ops/k4zkbot-backup.service \
 #           /home/ubuntu/KAZOKU-BOT/ops/k4zkbot-backup.timer /etc/systemd/system/
 #   sudo systemctl daemon-reload

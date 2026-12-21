@@ -169,7 +169,7 @@ Les tests couvrent les parseurs, la matrice des permissions, le cog de journalis
 
 ## 💾 Sauvegarde des données
 
-Les fichiers de `data/` (sanctions, rappels, giveaways…) n'existent qu'en un seul exemplaire, sur le serveur. `ops/backup_data.sh` les archive avec une somme de contrôle, sans le jeton du bot ; `ops/k4zkbot-backup.timer` le lance chaque nuit. L'installation, la restauration et la copie hors du serveur sont décrites dans `CLAUDE.md`.
+Les fichiers de `data/` (sanctions, rappels, giveaways…) n'existent qu'en un seul exemplaire, sur le serveur. `ops/backup_data.sh` les archive avec une somme de contrôle, sans le jeton du bot ; `ops/k4zkbot-backup.timer` le lance chaque nuit. L'installation, la restauration et la copie hors du serveur sont décrites en tête de `ops/backup_data.sh`.
 
 ## 📜 Licence
 
