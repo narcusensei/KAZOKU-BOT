@@ -7,7 +7,8 @@
 - suppression totale → confirmation obligatoire ; suppression ciblée → la sanction
   visée doit toujours être celle affichée
 - raison tronquée : l'historique d'un membre reste toujours affichable
-- contournement 2FA → retrait et restitution des rôles staff tracés (#L111 à #L113)
+- contournement 2FA → seule une restitution impossible est tracée (#L113) ; le retrait
+  des rôles et leur restitution réussie n'ont pas de log propre (déjà dans d'autres logs)
 
 Aucun réseau : guildes, membres et salon de log factices, fichiers de données isolés.
 """
@@ -378,7 +379,7 @@ def test_sanctionliste_still_fits_in_an_embed_with_old_long_reasons(world):
     assert len(embed) <= 6000
 
 
-# --- contournement 2FA : retrait et restitution tracés (#L111 à #L113) ---
+# --- contournement 2FA : seule une restitution impossible est tracée (#L113) ---
 
 @pytest.fixture
 def fast(monkeypatch):
@@ -397,7 +398,8 @@ def staff_member(uid=TARGET_ID):
     return target
 
 
-def test_strip_is_traced_with_the_restitution_date(world, fast):
+def test_strip_is_not_logged(world, fast):
+    """Le retrait figure déjà dans le log de la sanction et dans celui des rôles du membre."""
     target = staff_member()
     target.edit.side_effect = [discord.Forbidden.__new__(discord.Forbidden), None]  # refusé tant que les rôles sont là
     world.cog._schedule_role_restore = AsyncMock()
@@ -410,19 +412,13 @@ def test_strip_is_traced_with_the_restitution_date(world, fast):
         return applied
 
     assert asyncio.run(scenario()) is True
+    target.remove_roles.assert_awaited_once()
     world.cog._schedule_role_restore.assert_awaited_once()
-
-    log = world.sanction_log.embeds[0]
-    assert TEXTS["mod_roles_strip_title"] in log.title
-    f = fields(log)
-    assert f["Utilisateur"] == f"<@{TARGET_ID}>"
-    assert f["Rôles staff"] == "<@&10>, <@&11>"
-    assert TEXTS["mod_roles_strip_note_mute"].format(when=f"<t:{int(mute_end.timestamp())}:F>") == f["Détail"]
-    assert f["Par"] == f"<@{MOD_ID}>"
-    assert log.footer.text.startswith(f"#L111 • Membre: {TARGET_ID} • ")
+    assert world.sanction_log.embeds == []  # la sanction et le retrait ont déjà leur log
 
 
-def test_restoration_is_traced_when_roles_are_given_back(world, fast):
+def test_restoration_is_not_logged(world, fast):
+    """Les rôles rendus apparaissent dans le log « RÔLES AJOUTÉS » du membre."""
     guild = Guild(members=[staff_member()], roles=[role(10, "Modo"), role(11, "Admin")])
     world.bot.get_guild = lambda gid: guild
     world.restores.write_text(json.dumps({str(TARGET_ID): {
@@ -431,14 +427,33 @@ def test_restoration_is_traced_when_roles_are_given_back(world, fast):
     }}), encoding="utf-8")
 
     asyncio.run(world.cog._restore_roles_now(TARGET_ID))
-    asyncio.run(asyncio.sleep(0))  # laisse tourner la tâche de log
+    asyncio.run(asyncio.sleep(0))
 
     guild.get_member(TARGET_ID).add_roles.assert_awaited_once_with(
         guild.get_role(10), guild.get_role(11), reason="Fin de mute — restauration des rôles de modération")
+    assert world.sanction_log.embeds == []
+
+
+def test_member_gone_for_a_day_is_traced(world, fast):
+    """Membre introuvable pendant 24 h : restitution abandonnée, le personnel doit le savoir."""
+    guild = Guild(roles=[role(10, "Modo"), role(11, "Admin")])
+    world.bot.get_guild = lambda gid: guild
+    world.restores.write_text(json.dumps({str(TARGET_ID): {
+        "guild_id": 5, "role_ids": [10, 77],  # 77 : rôle supprimé depuis
+        "miss_count": 23,
+        "restore_at": (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
+    }}), encoding="utf-8")
+
+    asyncio.run(world.cog._restore_roles_now(TARGET_ID))
+    asyncio.run(asyncio.sleep(0))
+
+    assert json.loads(world.restores.read_text(encoding="utf-8")) == {}  # abandonné
     log = world.sanction_log.embeds[0]
-    assert TEXTS["mod_roles_restore_title"] in log.title
-    assert fields(log)["Rôles staff"] == "<@&10>, <@&11>"
-    assert log.footer.text.startswith("#L112 • Membre: 10 • ")
+    assert TEXTS["mod_roles_restore_failed_title"] in log.title
+    assert fields(log)["Utilisateur"] == f"<@{TARGET_ID}>"
+    assert fields(log)["Rôles staff"] == "<@&10>"  # le rôle supprimé depuis n'est plus cité
+    assert fields(log)["Détail"] == TEXTS["mod_roles_restore_failed_left"]
+    assert log.footer.text.startswith("#L113 • Membre: 10 • ")
 
 
 def test_abandoned_restoration_is_traced(world, fast):

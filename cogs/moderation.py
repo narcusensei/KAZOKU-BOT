@@ -447,19 +447,14 @@ class Moderation(commands.Cog):
 
         return True, None
 
-    async def _log_mod_roles(self, log_type: str, user_id: int, roles: list, *, note: str = "", by=None, guild=None) -> None:
-        """Trace du contournement 2FA dans le channel sanction.
+    async def _log_restore_failed(self, user_id: int, roles: list, *, note: str, by=None, guild=None) -> None:
+        """Trace d'une restitution de rôles staff impossible, dans le channel sanction.
 
-        Retrait des rôles staff avant sanction (#L111), restitution à la fin d'un mute
-        (#L112), ou restitution impossible (#L113, intervention manuelle nécessaire).
+        Seule trace du contournement 2FA (#L113, intervention manuelle nécessaire) : le retrait
+        des rôles et leur restitution réussie figurent déjà dans le log de la sanction et dans
+        ceux des rôles du membre.
         `by` : modérateur à l'origine de la sanction (None quand le bot agit seul).
         """
-        styles = {
-            "mod_roles_strip": (CUSTOM_EMOJIS["role_removed"], TEXTS["mod_roles_strip_title"], TEXTS["mod_roles_strip_desc"]),
-            "mod_roles_restore": (CUSTOM_EMOJIS["role_added"], TEXTS["mod_roles_restore_title"], TEXTS["mod_roles_restore_desc"]),
-            "mod_roles_restore_failed": (CUSTOM_EMOJIS["deny"], TEXTS["mod_roles_restore_failed_title"], TEXTS["mod_roles_restore_failed_desc"]),
-        }
-        emoji, title, desc = styles[log_type]
         logs_cog = self.bot.get_cog('Logs')
         if not logs_cog:
             return
@@ -472,16 +467,15 @@ class Moderation(commands.Cog):
             embed = discord.Embed(color=discord.Color(int("FFA500", 16)))  # Orange
             if member is not None:
                 embed.set_author(name=member.display_name, icon_url=member.display_avatar.url)
-            embed.title = f'{emoji} **{title}**'
-            embed.description = desc
+            embed.title = f'{CUSTOM_EMOJIS["deny"]} **{TEXTS["mod_roles_restore_failed_title"]}**'
+            embed.description = TEXTS["mod_roles_restore_failed_desc"]
             embed.add_field(name=TEXTS["sanction_deleted_target_field"], value=f"<@{user_id}>", inline=False)
             if roles:
                 embed.add_field(name=TEXTS["mod_roles_field"], value=", ".join(f"<@&{r.id}>" for r in roles), inline=False)
-            if note:
-                embed.add_field(name=TEXTS["mod_roles_note_field"], value=note, inline=False)
+            embed.add_field(name=TEXTS["mod_roles_note_field"], value=note, inline=False)
             if by is not None:
                 embed.add_field(name=TEXTS["member_by"], value=by.mention, inline=False)
-            embed.set_footer(text=logs_cog._footer_custom(log_type, "Membre", user_id))
+            embed.set_footer(text=logs_cog._footer_custom("mod_roles_restore_failed", "Membre", user_id))
             await log_channel.send(embed=embed)
         except (discord.Forbidden, discord.HTTPException):
             pass
@@ -616,8 +610,8 @@ class Moderation(commands.Cog):
                     data.pop(uid, None)
                     self._save_role_restore(data)
                     print(f"🗑️ Restauration #{uid} purgée (24h sans retrouver le membre)")
-                    asyncio.create_task(self._log_mod_roles(
-                        "mod_roles_restore_failed", user_id, self._restorable_roles(guild, info),
+                    asyncio.create_task(self._log_restore_failed(
+                        user_id, self._restorable_roles(guild, info),
                         note=TEXTS["mod_roles_restore_failed_left"], guild=guild))
                     return
                 data[uid]["miss_count"] = misses
@@ -643,7 +637,6 @@ class Moderation(commands.Cog):
                 try:
                     await member.add_roles(*roles, reason="Fin de mute — restauration des rôles de modération")
                     print(f"✅ Rôles de modération restaurés pour {member}")
-                    asyncio.create_task(self._log_mod_roles("mod_roles_restore", user_id, roles, guild=guild))
                 except (discord.Forbidden, discord.HTTPException) as e:
                     # Échec : garder l'entrée et re-programmer un retry (pas de perte silencieuse)
                     retries = info.get("retry_count", 0) + 1
@@ -652,8 +645,8 @@ class Moderation(commands.Cog):
                               f"{retries} tentatives : {e} — intervention manuelle requise")
                         data.pop(uid, None)
                         self._save_role_restore(data)
-                        asyncio.create_task(self._log_mod_roles(
-                            "mod_roles_restore_failed", user_id, roles,
+                        asyncio.create_task(self._log_restore_failed(
+                            user_id, roles,
                             note=TEXTS["mod_roles_restore_failed_retries"], guild=guild))
                         return
                     data[uid]["retry_count"] = retries
@@ -708,20 +701,17 @@ class Moderation(commands.Cog):
             await target_member.remove_roles(*mod_roles, reason="Bypass 2FA (sanction)")
             await asyncio.sleep(0.5)  # Laisser Discord propager
 
-            # Appliquer la sanction
-            note = TEXTS["mod_roles_strip_note_gone"]
+            # Appliquer la sanction. Le retrait des rôles n'a pas de log propre : il figure
+            # dans celui de la sanction et dans celui des rôles du membre.
             if action == 'mute':
                 await target_member.edit(timed_out_until=kwargs['mute_end'])
                 # Programmer la restauration à la fin du mute (pas immédiate !)
                 await self._schedule_role_restore(target_member, mod_roles, kwargs['mute_end'])
-                note = TEXTS["mod_roles_strip_note_mute"].format(when=f"<t:{int(kwargs['mute_end'].timestamp())}:F>")
             elif action == 'kick':
                 await target_member.kick(reason=kwargs.get('reason'))
             elif action == 'ban':
                 await ctx.guild.ban(discord.Object(id=target_member.id), reason=kwargs.get('reason'))
 
-            # Trace visible de l'équipe : le retrait et la future restitution ne figuraient qu'en console
-            await self._log_mod_roles("mod_roles_strip", target_member.id, mod_roles, note=note, by=ctx.author, guild=ctx.guild)
             return True
 
         except (discord.Forbidden, discord.HTTPException) as e:
@@ -733,8 +723,8 @@ class Moderation(commands.Cog):
                 # Double échec : les rôles sont perdus — tracer pour intervention manuelle
                 print(f"🚨 CRITIQUE : {target_member} a perdu {len(mod_roles)} rôle(s) de modération "
                       f"(sanction ET restauration en échec) : {restore_err}")
-                await self._log_mod_roles(
-                    "mod_roles_restore_failed", target_member.id, mod_roles, by=ctx.author, guild=ctx.guild,
+                await self._log_restore_failed(
+                    target_member.id, mod_roles, by=ctx.author, guild=ctx.guild,
                     note=TEXTS["mod_roles_restore_failed_sanction"].format(error=truncate_text(str(restore_err), 300)))
             return False
 

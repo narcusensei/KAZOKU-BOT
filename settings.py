@@ -459,15 +459,9 @@ TEXTS = {
     "command_denied_hierarchy":         "Cible de rang supérieur ou égal",
     "command_denied_bot_hierarchy":     "Rôle du bot trop bas pour la cible",
 
-    # --- Rôles staff et contournement 2FA (#L111 - #L113) ---
+    # --- Rôles staff et contournement 2FA : restitution impossible (#L113) ---
     "mod_roles_field":                  "Rôles staff",
     "mod_roles_note_field":             "Détail",
-    "mod_roles_strip_title":            "RÔLES STAFF RETIRÉS (CONTOURNEMENT 2FA)",
-    "mod_roles_strip_desc":             "La sanction était refusée tant que la cible gardait ses rôles de modération : ils ont été retirés avant de sanctionner.",
-    "mod_roles_strip_note_mute":        "Restitution automatique à la fin du mute ({when}). Pour qu'un rôle ne soit PAS rendu, il faut le retirer après le mute.",
-    "mod_roles_strip_note_gone":        "Aucune restitution prévue : le membre a été expulsé ou banni.",
-    "mod_roles_restore_title":          "RÔLES STAFF RESTITUÉS",
-    "mod_roles_restore_desc":           "Fin d'un mute posé avec contournement 2FA : les rôles de modération retirés sont rendus.",
     "mod_roles_restore_failed_title":   "RÔLES STAFF NON RESTITUÉS",
     "mod_roles_restore_failed_desc":    "La restitution automatique a échoué : intervention manuelle nécessaire.",
     "mod_roles_restore_failed_left":    "Membre introuvable pendant 24 h : restitution abandonnée.",
@@ -1303,10 +1297,11 @@ LOG_TYPE_IDS = {
     "reaction_role_removeall":  108,
     "reaction_role_refused":    109,   # rôle à permissions sensibles : liaison refusée ou rôle non donné
 
-    # --- Sécurité de la modération (#L110 - #L113) ---
+    # --- Sécurité de la modération (#L110, #L113) ---
     "command_denied":            110,   # commande refusée (permission, hiérarchie) : qui a tenté, laquelle
-    "mod_roles_strip":           111,   # contournement 2FA : rôles staff retirés avant de sanctionner
-    "mod_roles_restore":         112,   # fin d'un mute : rôles staff rendus
+    # #L111 (rôles staff retirés) et #L112 (rôles staff restitués) : retirés le 2026-12-22,
+    # déjà couverts par le log de la sanction et celui des rôles du membre.
+    # Un ID identifie un type pour toujours : ne jamais les réattribuer.
     "mod_roles_restore_failed":  113,   # restitution impossible : intervention manuelle
 
     # --- Invitations (#L56 - #L57) ---
