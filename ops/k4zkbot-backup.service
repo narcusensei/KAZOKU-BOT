@@ -1,0 +1,14 @@
+# Sauvegarde des données du bot K4ZK (dossier data/), déclenchée par k4zkbot-backup.timer.
+# Installation et explications : voir ops/backup_data.sh.
+
+[Unit]
+Description=Sauvegarde des donnees du bot K4ZK (data/)
+
+[Service]
+Type=oneshot
+User=ubuntu
+# Appel explicite en bash : le script n'a pas besoin du bit executable
+ExecStart=/bin/bash /home/ubuntu/KAZOKU-BOT/ops/backup_data.sh
+# Travail de fond : ne jamais gêner le bot
+Nice=10
+IOSchedulingClass=idle

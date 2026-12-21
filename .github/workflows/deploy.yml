@@ -1,8 +1,8 @@
 # Déploiement automatique sur le VPS Linux
-# Se déclenche à chaque push sur la branche main.
+# Se déclenche à chaque push sur la branche main — et seulement si la CI passe.
 # Secrets requis (Settings → Secrets and variables → Actions) :
-#   - VPS_HOST      : IP publique de la VM
-#   - VPS_SSH_KEY   : clé privée SSH dédiée au déploiement
+#   - VPS_HOST    : adresse du VPS
+#   - VPS_SSH_KEY : clé privée SSH dédiée au déploiement
 
 name: Deploy K4ZK-BOT
 
@@ -11,7 +11,12 @@ on:
     branches: [main]
 
 jobs:
+  ci:
+    # Lint + tests (même définition que sur Dev) : aucune mise en ligne s'ils échouent
+    uses: ./.github/workflows/ci.yml
+
   deploy:
+    needs: ci
     runs-on: ubuntu-latest
     steps:
       - name: Mettre à jour et redémarrer le bot
@@ -22,11 +27,40 @@ jobs:
           host: ${{ secrets.VPS_HOST }}
           username: ubuntu
           key: ${{ secrets.VPS_SSH_KEY }}
+          # Empreinte de la clé d'hôte du VPS : toute autre machine est refusée.
+          # Pour la relever si le serveur change : ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+          fingerprint: SHA256:o5+b+mLA1exIs8RSo01YvCFPMfuXfmuy0Yn1tsZBAS4
           script: |
             set -e
             cd /home/ubuntu/KAZOKU-BOT
+            PREVIOUS=$(git rev-parse HEAD)
             git pull origin main
             venv/bin/pip install -r requirements.txt --quiet
             sudo systemctl restart k4zkbot
-            sleep 3
-            sudo systemctl status k4zkbot --no-pager
+
+            # Garde-fou : le bot doit tourner APRÈS la mise en ligne. On interroge l'état
+            # cinq fois : un processus qui plante en boucle est « actif » par instants seulement.
+            # Pas de sudo ici : is-active ne demande aucun privilège, inutile d'en demander.
+            sleep 8
+            healthy=1
+            for _ in 1 2 3 4 5; do
+              if ! systemctl is-active --quiet k4zkbot; then
+                healthy=0
+                break
+              fi
+              sleep 2
+            done
+
+            if [ "$healthy" -ne 1 ]; then
+              echo "🚨 Le bot ne tourne pas après la mise en ligne : retour au commit $PREVIOUS"
+              systemctl status k4zkbot --no-pager || true
+              # data/, .env et venv/ ne sont pas suivis par git : ils ne sont pas touchés.
+              git reset --hard "$PREVIOUS"
+              venv/bin/pip install -r requirements.txt --quiet
+              sudo systemctl restart k4zkbot
+              sleep 5
+              systemctl status k4zkbot --no-pager
+              exit 1
+            fi
+
+            systemctl status k4zkbot --no-pager

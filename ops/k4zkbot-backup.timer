@@ -1,0 +1,16 @@
+# Sauvegarde quotidienne des données du bot K4ZK.
+# Installation : sudo systemctl enable --now k4zkbot-backup.timer  (une seule fois)
+# Contrôle    : systemctl list-timers k4zkbot-backup.timer
+
+[Unit]
+Description=Sauvegarde quotidienne des donnees du bot K4ZK
+
+[Timer]
+# La nuit, heure de Paris, avec un décalage aléatoire pour ne pas tomber pile sur l'heure
+OnCalendar=*-*-* 04:30:00 Europe/Paris
+RandomizedDelaySec=20min
+# Une nuit manquée (VPS arrêté) est rattrapée au démarrage suivant
+Persistent=true
+
+[Install]
+WantedBy=timers.target

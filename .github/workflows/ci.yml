@@ -1,0 +1,32 @@
+# Lint et tests. Ne touche jamais au VPS.
+#
+# - à chaque push sur Dev et sur chaque pull request ;
+# - appelé par deploy.yml avant toute mise en production (le déploiement dépend de ce job).
+#
+# Python 3.14 : la version du venv en production sur le VPS (constaté le 2026-12-21).
+
+name: CI
+
+on:
+  push:
+    branches: [Dev]
+  pull_request:
+  workflow_call:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Récupérer le code
+        # Épinglés par SHA (immuables, anti supply-chain) — mise à jour volontaire uniquement
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Installer Python 3.14
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.14"
+      - name: Installer les dépendances
+        run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Lint
+        run: python -m ruff check .
+      - name: Tests
+        run: python -m pytest
