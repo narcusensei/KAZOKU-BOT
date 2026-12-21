@@ -27,9 +27,12 @@ jobs:
           host: ${{ secrets.VPS_HOST }}
           username: ubuntu
           key: ${{ secrets.VPS_SSH_KEY }}
-          # Empreinte de la clé d'hôte du VPS : toute autre machine est refusée.
-          # Pour la relever si le serveur change : ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
-          fingerprint: SHA256:o5+b+mLA1exIs8RSo01YvCFPMfuXfmuy0Yn1tsZBAS4
+          # Empreinte d'une clé d'hôte du VPS : toute autre machine est refusée.
+          # C'est celle de la clé ECDSA, et non de la clé ed25519 : le client SSH de l'action
+          # négocie ECDSA en premier (ed25519 en dernier). Avec l'empreinte ed25519, la poignée
+          # de main échoue (« host key fingerprint mismatch ») — constaté le 2026-12-21.
+          # Pour la relever si le serveur change : ssh-keygen -lf /etc/ssh/ssh_host_ecdsa_key.pub
+          fingerprint: SHA256:n1zkvE5nuA7gGI3yjOlKN0oOOtnCUoHEXH2L3r4w0pw
           script: |
             set -e
             cd /home/ubuntu/KAZOKU-BOT
