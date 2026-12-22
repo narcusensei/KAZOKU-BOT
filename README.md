@@ -163,7 +163,7 @@ python -m venv .venv
 .venv/Scripts/python -m ruff check .
 ```
 
-Une CI exécute ce lint et ces tests sous Python 3.14 à chaque push sur `Dev` et avant chaque mise en production : un merge sur `main` ne déploie que s'ils passent, et le déploiement revient au commit précédent si le bot ne redémarre pas.
+Une CI exécute ce lint et ces tests sous Python 3.14 à chaque push sur `Dev` et avant chaque mise en production : un merge sur `main` ne déploie que s'ils passent, et le déploiement revient au commit précédent si le bot ne redémarre pas ou si l'un de ses modules ne se charge pas.
 
 Les tests couvrent les parseurs, la matrice des permissions, le cog de journalisation (ses invariants — listeners déclarés, garde du serveur, pas d'appel à l'audit log interne de discord.py — et l'exécution réelle de ses listeners avec des objets Discord factices), les rôles à réaction (refus des rôles à permissions sensibles et trace de chaque tentative), le stockage des données (fichier illisible préservé), la modération (commandes refusées, confirmations de suppression, rôles staff) et le point d'entrée.
 

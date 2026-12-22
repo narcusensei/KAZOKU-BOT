@@ -34,6 +34,8 @@ _aiohttp.TCPConnector.__init__ = _tcp_connector_force_close
 DEFAULT_TOKEN_ERROR = "❌ Token manquant dans le fichier .env"
 
 # Liste des cogs à charger
+# Le déploiement (.github/workflows/deploy.yml) compte ces lignes et vérifie, après un
+# redémarrage, que chacune a été chargée : garder un module par ligne, sous la forme "cogs.nom".
 COGS_EXTENSIONS: List[str] = [
     "cogs.base",
     "cogs.moderation",

@@ -41,7 +41,20 @@ jobs:
             venv/bin/pip install -r requirements.txt --quiet
             sudo systemctl restart k4zkbot
 
-            # Garde-fou : le bot doit tourner APRÈS la mise en ligne. On interroge l'état
+            # Retour à la version précédente, avec en message la raison.
+            # data/, .env et venv/ ne sont pas suivis par git : ils ne sont pas touchés.
+            rollback() {
+              echo "🚨 $1 : retour au commit $PREVIOUS"
+              systemctl status k4zkbot --no-pager || true
+              git reset --hard "$PREVIOUS"
+              venv/bin/pip install -r requirements.txt --quiet
+              sudo systemctl restart k4zkbot
+              sleep 5
+              systemctl status k4zkbot --no-pager
+              exit 1
+            }
+
+            # Garde-fou 1 : le bot doit tourner APRÈS la mise en ligne. On interroge l'état
             # cinq fois : un processus qui plante en boucle est « actif » par instants seulement.
             # Pas de sudo ici : is-active ne demande aucun privilège, inutile d'en demander.
             sleep 8
@@ -54,16 +67,19 @@ jobs:
               sleep 2
             done
 
-            if [ "$healthy" -ne 1 ]; then
-              echo "🚨 Le bot ne tourne pas après la mise en ligne : retour au commit $PREVIOUS"
-              systemctl status k4zkbot --no-pager || true
-              # data/, .env et venv/ ne sont pas suivis par git : ils ne sont pas touchés.
-              git reset --hard "$PREVIOUS"
-              venv/bin/pip install -r requirements.txt --quiet
-              sudo systemctl restart k4zkbot
-              sleep 5
-              systemctl status k4zkbot --no-pager
-              exit 1
+            [ "$healthy" -eq 1 ] || rollback "Le bot ne tourne pas après la mise en ligne"
+
+            # Garde-fou 2 : chaque module doit être chargé. Si l'un d'eux échoue, le bot continue
+            # avec les autres (load_cogs dans main.py) : le processus tourne, mais une fonction est
+            # morte en silence. On compte les modules chargés depuis ce démarrage et on les compare
+            # au nombre attendu, lu dans la liste des modules du code déployé.
+            # Pas de sudo ici : ubuntu lit le journal du service (groupe adm).
+            expected=$(grep -c -E '^\s*"cogs\.[a-z_]+",?\s*$' main.py || true)
+            run_id=$(systemctl show -p InvocationID --value k4zkbot)
+            loaded=$(journalctl _SYSTEMD_INVOCATION_ID="$run_id" --no-pager | grep -c -E "Extension 'cogs\.[a-z_]+' charg" || true)
+            if [ "$loaded" -ne "$expected" ]; then
+              journalctl _SYSTEMD_INVOCATION_ID="$run_id" --no-pager | grep -E "Extension|chargement" || true
+              rollback "$loaded module(s) chargé(s) sur $expected attendus"
             fi
 
             systemctl status k4zkbot --no-pager
